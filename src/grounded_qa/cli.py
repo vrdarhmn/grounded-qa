@@ -31,8 +31,12 @@ def ingest_cmd() -> None:
 @app.command()
 def search(query: str, k: int = typer.Option(6, help="Results to show.")) -> None:
     """Show what retrieval finds, without calling the model."""
-    for r in build_retriever(get_settings()).retrieve(query, top_k=k):
-        typer.echo(f"{r.score:.4f}  {r.chunk.chunk_id}  {r.ranks}")
+    for n, r in enumerate(build_retriever(get_settings()).retrieve(query, top_k=k), start=1):
+        c = r.chunk
+        snippet = " ".join(c.text.split())[:160]
+        typer.echo(f"{n}. {c.doc_title} > {c.section}  (score {r.score:.4f})")
+        typer.echo(f"   {c.chunk_id}  {r.ranks}")
+        typer.echo(f"   {snippet}...")
 
 
 @app.command()
