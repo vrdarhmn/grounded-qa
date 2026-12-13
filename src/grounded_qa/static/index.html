@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grounded Q&amp;A</title>
+<style>
+  :root { --fg:#1d1d1f; --muted:#6b6b70; --line:#e4e4e7; --accent:#2f5fd0; --bg:#fafafa; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 system-ui, -apple-system, Segoe UI, sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 760px; margin: 48px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 24px; }
+  form { display:flex; gap:8px; }
+  input { flex:1; padding:12px 14px; font-size:16px; border:1px solid var(--line); border-radius:10px; background:#fff; }
+  button { padding:12px 18px; font-size:15px; border:0; border-radius:10px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  #answer { margin-top:28px; white-space:pre-wrap; background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; display:none; }
+  #answer.refused { color: var(--muted); }
+  ol { padding-left: 20px; }
+  li { margin: 10px 0; }
+  li a { color: var(--accent); text-decoration:none; font-weight:600; }
+  blockquote { margin:6px 0 0; padding-left:10px; border-left:3px solid var(--line); color:var(--muted); font-size:14px; white-space:pre-wrap; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Grounded Q&amp;A</h1>
+  <p class="sub">Answers come only from the indexed documents, with citations. If the documents don't say, it tells you.</p>
+  <form id="f">
+    <input id="q" placeholder="e.g. Why can't the walrus operator be used at the top level of an expression statement?" autocomplete="off" required minlength="3">
+    <button id="b">Ask</button>
+  </form>
+  <div id="answer"></div>
+  <ol id="cites"></ol>
+  <div class="meta" id="meta"></div>
+</main>
+<script>
+const f = document.getElementById('f'), q = document.getElementById('q'), b = document.getElementById('b');
+const out = document.getElementById('answer'), cites = document.getElementById('cites'), meta = document.getElementById('meta');
+f.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  b.disabled = true; out.style.display = 'block'; out.className = ''; out.textContent = 'Thinking…';
+  cites.innerHTML = ''; meta.textContent = '';
+  try {
+    const r = await fetch('/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({question:q.value})});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    out.textContent = data.answer;
+    if (data.refused) out.className = 'refused';
+    const seen = new Set();
+    for (const c of data.citations) {
+      const li = document.createElement('li'); li.value = c.number;
+      const a = document.createElement('a'); a.href = c.source.startsWith('http') ? c.source : '#';
+      a.target = '_blank'; a.rel = 'noopener'; a.textContent = c.chunk_id;
+      const quote = document.createElement('blockquote'); quote.textContent = c.cited_text;
+      li.append(a, quote); cites.append(li); seen.add(c.number);
+    }
+    meta.textContent = `${data.model || ''} · ${data.latency_s}s · ${data.usage.input_tokens} in / ${data.usage.output_tokens} out tokens`;
+  } catch (err) {
+    out.textContent = 'Error: ' + err.message;
+  } finally { b.disabled = false; }
+});
+</script>
+</body>
+</html>
