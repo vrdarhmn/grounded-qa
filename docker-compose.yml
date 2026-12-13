@@ -1,0 +1,31 @@
+# Postgres + pgvector and the API. Needs ANTHROPIC_API_KEY in your shell or a .env file.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: grounded_qa
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GQA_STORE: postgres
+      GQA_DATABASE_URL: postgresql://postgres:postgres@db:5432/grounded_qa
+      GQA_EMBEDDER: ${GQA_EMBEDDER:-none}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}
+      VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
+    command: sh -c "gqa ingest && uvicorn grounded_qa.api:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata:
