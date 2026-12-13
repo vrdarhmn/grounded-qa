@@ -89,9 +89,13 @@ def eval_cmd(
         raise typer.BadParameter("suite must be 'retrieval' or 'answer'")
 
     checks = run_gate(suite, metrics, load_thresholds(thresholds))
-    embedder = settings.embedder if suite == "retrieval" else settings.model
-    counted = [i for i in items if i.answerable] if suite == "retrieval" else items
-    md = markdown_report(f"{suite} eval ({len(counted)} questions, {embedder})", metrics, checks)
+    if suite == "retrieval":
+        counted = [i for i in items if i.answerable]
+        setup = f"store: {settings.store}, embeddings: {settings.embedder}"
+    else:
+        counted = items
+        setup = f"model: {settings.model}"
+    md = markdown_report(f"{suite} eval ({len(counted)} questions; {setup})", metrics, checks)
     typer.echo(md)
     _write_summary(md, report)
     if out:
