@@ -1,0 +1,17 @@
+# Quality gate. CI fails if any metric falls outside these bounds.
+# Retrieval numbers are deterministic (lexical BM25 + RRF, no API calls).
+[retrieval.min]
+"section_hit@6" = 0.80
+"doc_hit@6" = 0.95
+section_mrr = 0.60
+
+# Answer numbers need ANTHROPIC_API_KEY and an LLM judge.
+[answer.min]
+answer_rate = 0.85
+correctness = 0.80
+groundedness = 0.90
+cites_expected_doc = 0.85
+refusal_accuracy = 0.90
+
+[answer.max]
+latency_p95_s = 30.0
