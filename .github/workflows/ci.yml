@@ -72,7 +72,7 @@ jobs:
         run: |
           gqa ingest
           gqa eval --suite retrieval --gate --out eval-results/retrieval-postgres.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: retrieval-eval
@@ -101,7 +101,7 @@ jobs:
       - name: Skipped
         if: env.ANTHROPIC_API_KEY == ''
         run: echo "Add an ANTHROPIC_API_KEY repository secret to run the answer eval." >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && env.ANTHROPIC_API_KEY != ''
         with:
           name: answer-eval
