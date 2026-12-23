@@ -2,20 +2,28 @@
 
 from __future__ import annotations
 
+import logging
+import secrets
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.resources import files
-from typing import Any
+from typing import Annotated, Any
 
 import anthropic
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+from grounded_qa import __version__
 from grounded_qa.answer import Answerer
 from grounded_qa.config import Settings, get_settings
 from grounded_qa.retrieval import HybridRetriever
 from grounded_qa.service import build_retriever
+
+logger = logging.getLogger(__name__)
+_bearer = HTTPBearer(auto_error=False)
 
 
 class AskRequest(BaseModel):
@@ -46,6 +54,7 @@ class CitationOut(BaseModel):
 class AskResponse(BaseModel):
     answer: str
     refused: bool
+    truncated: bool = Field(description="The answer hit the token limit and may be cut short.")
     citations: list[CitationOut]
     sources: list[Source]
     model: str | None
@@ -64,11 +73,29 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         s = settings or get_settings()
         r = retriever or build_retriever(s)
+        state["settings"] = s
         state["retriever"] = r
         state["answerer"] = Answerer(r, client or anthropic.Anthropic(), s)
+        state["asks"] = threading.BoundedSemaphore(s.max_concurrent_asks)
+        if s.api_key is None:
+            logger.warning(
+                "GQA_API_KEY is not set: anyone who can reach this server can call /ask."
+            )
         yield
 
-    app = FastAPI(title="Grounded Q&A", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Grounded Q&A", version=__version__, lifespan=lifespan)
+
+    def require_key(
+        creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    ) -> None:
+        key = state["settings"].api_key
+        if key is None:
+            return
+        given = creds.credentials.encode() if creds else b""
+        if not secrets.compare_digest(given, key.get_secret_value().encode()):
+            raise HTTPException(
+                401, "Missing or wrong API key.", headers={"WWW-Authenticate": "Bearer"}
+            )
 
     def sources_of(results: list[Any]) -> list[Source]:
         return [
@@ -87,12 +114,19 @@ def create_app(
     def healthz() -> dict[str, Any]:
         return {"status": "ok", "chunks": state["retriever"].store.count()}
 
-    @app.post("/search", response_model=list[Source])
+    @app.post("/search", response_model=list[Source], dependencies=[Depends(require_key)])
     def search(req: SearchRequest) -> list[Source]:
         return sources_of(state["retriever"].retrieve(req.query, top_k=req.k))
 
-    @app.post("/ask", response_model=AskResponse)
+    @app.post("/ask", response_model=AskResponse, dependencies=[Depends(require_key)])
     def ask(req: AskRequest) -> AskResponse:
+        asks: threading.BoundedSemaphore = state["asks"]
+        if not asks.acquire(blocking=False):
+            raise HTTPException(
+                503,
+                "Too many questions in progress; try again shortly.",
+                headers={"Retry-After": "2"},
+            )
         try:
             answer = state["answerer"].ask(req.question)
         except anthropic.RateLimitError as e:
@@ -101,9 +135,12 @@ def create_app(
             raise HTTPException(502, "Could not reach the model API.") from e
         except anthropic.APIStatusError as e:
             raise HTTPException(502, f"Model API error ({e.status_code}).") from e
+        finally:
+            asks.release()
         return AskResponse(
             answer=answer.text,
             refused=answer.refused,
+            truncated=answer.stop_reason == "max_tokens",
             citations=[
                 CitationOut(
                     number=c.number, chunk_id=c.chunk_id, source=c.source, cited_text=c.cited_text

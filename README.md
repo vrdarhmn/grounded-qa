@@ -77,8 +77,13 @@ ANTHROPIC_API_KEY=... docker compose up --build
 | --- | --- | --- | --- |
 | GET | `/healthz` | | status and chunk count |
 | POST | `/search` | `{"query": "...", "k": 6}` | ranked chunks with scores and per-retriever ranks |
-| POST | `/ask` | `{"question": "..."}` | answer, `refused`, citations with quotes, sources, token usage, latency |
+| POST | `/ask` | `{"question": "..."}` | answer, `refused`, `truncated`, citations with quotes, sources, token usage, latency |
 | GET | `/` | | demo page |
+
+Every `/ask` call is paid for with your API key. Set `GQA_API_KEY` on any server other people can
+reach: `/ask` and `/search` then need `Authorization: Bearer <key>` (the demo page asks for it
+once per tab), while `/healthz` and `/` stay open for health checks. `GQA_MAX_CONCURRENT_ASKS`
+caps the model calls in flight; past it, `/ask` answers 503 with `Retry-After`.
 
 ## Evals
 
@@ -137,6 +142,8 @@ Everything is set with environment variables prefixed `GQA_` (see
 | `GQA_JUDGE_MODEL` | `claude-sonnet-5-5` | the eval judge |
 | `GQA_EFFORT` | `medium` | `low`, `medium` or `high` |
 | `GQA_CORPUS_DIR` | `data/peps` | point it at your own documents |
+| `GQA_API_KEY` | unset | when set, `/ask` and `/search` need `Authorization: Bearer <key>` |
+| `GQA_MAX_CONCURRENT_ASKS` | `4` | model calls in flight before `/ask` answers 503 |
 
 ## Deploying
 
@@ -150,7 +157,8 @@ environment, so it runs on any container platform.
   with `pgvector`, and the API key in Secrets Manager.
 
 Run `gqa ingest` once against the database (as a job or a one-off task) before
-traffic arrives.
+traffic arrives. Set `GQA_API_KEY` from the platform's secret store as well: the
+image listens on all interfaces and every question costs money.
 
 ## Project layout
 

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
@@ -16,6 +18,15 @@ from grounded_qa.evals.retrieval_eval import evaluate_retrieval
 from grounded_qa.service import build_answerer, build_retriever, ingest
 
 app = typer.Typer(add_completion=False, help="Grounded Q&A over your documents.")
+
+
+@app.callback()
+def _utf8_console() -> None:
+    """Print UTF-8 even where the console code page can't show the report (Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
 
 GOLDEN = Path("evals/golden.jsonl")
 THRESHOLDS = Path("evals/thresholds.toml")
@@ -89,6 +100,8 @@ def eval_cmd(
         )
         metrics = areport.metrics()
         details = [asdict(r) for r in areport.items]
+        for failed_item in areport.errors():
+            typer.echo(f"error {failed_item.id}: {failed_item.error}", err=True)
     else:
         raise typer.BadParameter("suite must be 'retrieval' or 'answer'")
 

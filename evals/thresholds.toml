@@ -15,3 +15,5 @@ refusal_accuracy = 0.90
 
 [answer.max]
 latency_p95_s = 30.0
+# Items whose answer or grade failed (API error, judge refusal, cut-off reply).
+error_rate = 0.0

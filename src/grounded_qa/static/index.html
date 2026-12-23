@@ -44,11 +44,23 @@ f.addEventListener('submit', async (e) => {
   b.disabled = true; out.style.display = 'block'; out.className = ''; out.textContent = 'Thinking…';
   cites.innerHTML = ''; meta.textContent = '';
   try {
-    const r = await fetch('/ask', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({question:q.value})});
+    const ask = () => {
+      const headers = {'Content-Type':'application/json'};
+      const key = sessionStorage.getItem('gqa-key');
+      if (key) headers['Authorization'] = 'Bearer ' + key;
+      return fetch('/ask', {method:'POST', headers, body: JSON.stringify({question:q.value})});
+    };
+    let r = await ask();
+    if (r.status === 401) {
+      // The server has GQA_API_KEY set; ask for it once and keep it for this tab only.
+      const key = window.prompt('This server needs an API key:');
+      if (key) { sessionStorage.setItem('gqa-key', key); r = await ask(); }
+    }
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
     out.textContent = data.answer;
     if (data.refused) out.className = 'refused';
+    if (data.truncated) out.textContent += ' […answer cut short at the token limit]';
     const seen = new Set();
     for (const c of data.citations) {
       const li = document.createElement('li'); li.value = c.number;
