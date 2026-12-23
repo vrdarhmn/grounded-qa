@@ -25,7 +25,10 @@ class Embedder(Protocol):
 def _normalize(m: Matrix) -> Matrix:
     norms = np.linalg.norm(m, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
-    return (m / norms).astype(np.float32)
+    # Annotated so mypy checks the type the same way on every numpy version:
+    # numpy 2.4 (the newest for Python 3.11) types this division as Any.
+    out: Matrix = (m / norms).astype(np.float32)
+    return out
 
 
 class HashingEmbedder:
