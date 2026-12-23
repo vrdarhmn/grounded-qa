@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -45,6 +46,12 @@ class Settings(BaseSettings):
     effort: Literal["low", "medium", "high"] = "medium"
     max_tokens: int = 4000
     refusal_fallback: bool = True
+
+    # HTTP API. Every /ask call costs money and the Docker image listens on 0.0.0.0, so set
+    # GQA_API_KEY on any server others can reach: /ask and /search then need
+    # "Authorization: Bearer <key>". max_concurrent_asks caps model calls in flight.
+    api_key: SecretStr | None = None
+    max_concurrent_asks: int = Field(default=4, ge=1)
 
 
 def get_settings() -> Settings:

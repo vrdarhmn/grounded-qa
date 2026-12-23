@@ -127,3 +127,54 @@ def test_gate_flags_unknown_metric(tmp_path: Path) -> None:
 def test_repo_thresholds_cover_both_suites() -> None:
     thresholds = load_thresholds(ROOT / "evals" / "thresholds.toml")
     assert {"retrieval", "answer"} <= set(thresholds)
+
+
+def _judge_returning(stop_reason: str, parsed: object) -> object:
+    from types import SimpleNamespace
+
+    from grounded_qa.evals.answer_eval import Judge
+
+    response = SimpleNamespace(stop_reason=stop_reason, parsed_output=parsed)
+    client = SimpleNamespace(messages=SimpleNamespace(parse=lambda **_: response))
+    return Judge(client, "test-model")
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "refusal", "schema_enforcement_failed"])
+def test_judge_rejects_replies_that_did_not_finish(stop: str) -> None:
+    from grounded_qa.answer import Answer
+    from grounded_qa.evals.answer_eval import JudgeError, Verdict
+    from grounded_qa.evals.dataset import GoldenItem
+
+    partial = Verdict(supported="yes", correct="yes", explanation="cut off")
+    judge = _judge_returning(stop, partial)
+    item = GoldenItem(id="q1", question="Why?", answerable=True)
+    with pytest.raises(JudgeError, match=stop):
+        judge.grade(item, Answer("Why?", "Because.", [], False, []))  # type: ignore[attr-defined]
+
+
+def test_one_failed_item_is_recorded_and_fails_the_gate(tmp_path: Path) -> None:
+    from grounded_qa.answer import Answer
+    from grounded_qa.evals.answer_eval import Verdict, evaluate_answers
+    from grounded_qa.evals.dataset import GoldenItem
+
+    class FlakyAnswerer:
+        def ask(self, question: str) -> Answer:
+            if question == "boom":
+                raise ConnectionError("network down")
+            return Answer(question, "An answer.", [], False, [], latency_s=0.5)
+
+    judge = _judge_returning("end_turn", Verdict(supported="yes", correct="yes", explanation="ok"))
+    items = [
+        GoldenItem(id="ok", question="fine?", answerable=True),
+        GoldenItem(id="bad", question="boom", answerable=True),
+    ]
+    report = evaluate_answers(FlakyAnswerer(), judge, items, workers=2)  # type: ignore[arg-type]
+
+    [failed] = report.errors()
+    assert failed.id == "bad" and failed.error == "ConnectionError: network down"
+    metrics = report.metrics()
+    assert metrics["correctness"] == 1.0  # the failed item is not scored as an answer
+    assert metrics["error_rate"] == 0.5
+    checks = run_gate("answer", metrics, load_thresholds(ROOT / "evals" / "thresholds.toml"))
+    [error_check] = [c for c in checks if c.metric == "error_rate"]
+    assert not error_check.passed

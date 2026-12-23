@@ -1,9 +1,11 @@
+import threading
 from types import SimpleNamespace
 
 import anthropic
 import httpx
 from conftest import FakeClient
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from grounded_qa.api import create_app
 from grounded_qa.config import Settings
@@ -62,3 +64,58 @@ def test_demo_page_is_served(
         page = c.get("/")
     assert page.status_code == 200
     assert "<form" in page.text
+
+
+def test_api_key_guards_ask_and_search_but_not_health(
+    settings: Settings, retriever: HybridRetriever, cited_response: SimpleNamespace
+) -> None:
+    keyed = settings.model_copy(update={"api_key": SecretStr("s3cret-key")})
+    with _client(keyed, retriever, FakeClient(cited_response)) as c:
+        assert c.get("/healthz").status_code == 200
+        assert c.get("/").status_code == 200
+        question = {"question": "Can the walrus be a bare statement?"}
+        assert c.post("/ask", json=question).status_code == 401
+        wrong = {"Authorization": "Bearer nope"}
+        assert c.post("/ask", json=question, headers=wrong).status_code == 401
+        assert c.post("/search", json={"query": "dict union"}).status_code == 401
+        right = {"Authorization": "Bearer s3cret-key"}
+        assert c.post("/ask", json=question, headers=right).status_code == 200
+        assert c.post("/search", json={"query": "dict union"}, headers=right).status_code == 200
+
+
+def test_too_many_concurrent_asks_get_503(
+    settings: Settings, retriever: HybridRetriever, cited_response: SimpleNamespace
+) -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    class Slow:
+        def create(self, **_: object) -> SimpleNamespace:
+            entered.set()
+            release.wait(timeout=10)
+            return cited_response
+
+    fake = SimpleNamespace(messages=Slow(), beta=SimpleNamespace(messages=Slow()))
+    one = settings.model_copy(update={"max_concurrent_asks": 1})
+    question = {"question": "Can the walrus be a bare statement?"}
+    with _client(one, retriever, fake) as c:
+        statuses: list[int] = []
+        first = threading.Thread(
+            target=lambda: statuses.append(c.post("/ask", json=question).status_code)
+        )
+        first.start()
+        assert entered.wait(timeout=10)
+        busy = c.post("/ask", json=question)
+        release.set()
+        first.join(timeout=10)
+        assert busy.status_code == 503 and busy.headers["retry-after"] == "2"
+        assert statuses == [200]
+        assert c.post("/ask", json=question).status_code == 200
+
+
+def test_ask_reports_a_truncated_answer(
+    settings: Settings, retriever: HybridRetriever, cited_response: SimpleNamespace
+) -> None:
+    cited_response.stop_reason = "max_tokens"
+    with _client(settings, retriever, FakeClient(cited_response)) as c:
+        body = c.post("/ask", json={"question": "Can the walrus be a bare statement?"}).json()
+    assert body["truncated"] is True

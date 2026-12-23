@@ -35,6 +35,10 @@ Grade two things:
 Judge only the content. Ignore style, length and citation markers like [1]."""
 
 
+class JudgeError(RuntimeError):
+    """The judge gave no usable verdict for one item."""
+
+
 class Verdict(BaseModel):
     supported: Grade
     correct: Grade
@@ -54,6 +58,7 @@ class AnswerItemResult:
     input_tokens: int
     output_tokens: int
     latency_s: float
+    error: str | None = None
 
 
 class Judge:
@@ -65,29 +70,58 @@ class Judge:
         sources = "\n\n".join(
             f"<source id='{r.chunk.chunk_id}'>\n{r.chunk.text}\n</source>" for r in answer.retrieved
         )
-        response = self.client.messages.parse(
-            model=self.model,
-            max_tokens=2000,
-            messages=[
-                {
-                    "role": "user",
-                    "content": JUDGE_PROMPT.format(
-                        question=item.question,
-                        reference=item.reference or "(none given)",
-                        sources=sources,
-                        answer=answer.text,
-                    ),
-                }
-            ],
-            output_format=Verdict,
-        )
+        try:
+            response = self.client.messages.parse(
+                model=self.model,
+                # Thinking can't be turned off on current models and counts toward this limit.
+                max_tokens=8000,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": JUDGE_PROMPT.format(
+                            question=item.question,
+                            reference=item.reference or "(none given)",
+                            sources=sources,
+                            answer=answer.text,
+                        ),
+                    }
+                ],
+                output_format=Verdict,
+            )
+        except ValueError as e:  # the reply did not parse as a Verdict
+            raise JudgeError(f"judge reply for {item.id} did not match the schema: {e}") from e
+        stop = getattr(response, "stop_reason", None)
+        if stop != "end_turn":
+            # refusal, max_tokens or schema_enforcement_failed: there is no verdict to trust.
+            raise JudgeError(f"judge stopped with {stop} for {item.id}")
         verdict = response.parsed_output
         if verdict is None:
-            raise RuntimeError(f"Judge returned no verdict for {item.id}")
+            raise JudgeError(f"judge returned no verdict for {item.id}")
         return verdict  # type: ignore[no-any-return]
 
 
 def _run_one(answerer: Answerer, judge: Judge, item: GoldenItem) -> AnswerItemResult:
+    """Answer and grade one item; an error is recorded on the item instead of ending the run."""
+    try:
+        return _answer_and_grade(answerer, judge, item)
+    except Exception as e:  # noqa: BLE001 - one failed item must not discard the paid-for rest
+        return AnswerItemResult(
+            id=item.id,
+            answerable=item.answerable,
+            refused=False,
+            cites_expected_doc=False,
+            supported=None,
+            correct=None,
+            explanation="",
+            answer="",
+            input_tokens=0,
+            output_tokens=0,
+            latency_s=0.0,
+            error=f"{type(e).__name__}: {e}",
+        )
+
+
+def _answer_and_grade(answerer: Answerer, judge: Judge, item: GoldenItem) -> AnswerItemResult:
     answer = answerer.ask(item.question)
     expected_docs = {e.doc_id for e in item.expected}
     cited_docs = {c.chunk_id.split("#", 1)[0] for c in answer.citations}
@@ -111,15 +145,21 @@ def _run_one(answerer: Answerer, judge: Judge, item: GoldenItem) -> AnswerItemRe
 class AnswerReport:
     items: list[AnswerItemResult]
 
+    def errors(self) -> list[AnswerItemResult]:
+        return [r for r in self.items if r.error]
+
     def metrics(self) -> dict[str, float]:
-        answerable = [r for r in self.items if r.answerable]
-        unanswerable = [r for r in self.items if not r.answerable]
-        answered = [r for r in self.items if not r.refused]
+        # Items that failed are left out of the quality numbers and counted in error_rate,
+        # which the gate holds at zero: a failure must not quietly raise an average.
+        done = [r for r in self.items if not r.error]
+        answerable = [r for r in done if r.answerable]
+        unanswerable = [r for r in done if not r.answerable]
+        answered = [r for r in done if not r.refused]
 
         def mean(xs: list[float]) -> float:
             return round(sum(xs) / len(xs), 4) if xs else 0.0
 
-        latencies = sorted(r.latency_s for r in self.items) or [0.0]
+        latencies = sorted(r.latency_s for r in done) or [0.0]
         p95_index = max(0, round(0.95 * len(latencies)) - 1)
         return {
             "answer_rate": mean([0.0 if r.refused else 1.0 for r in answerable]),
@@ -131,8 +171,9 @@ class AnswerReport:
             "refusal_accuracy": mean([1.0 if r.refused else 0.0 for r in unanswerable]),
             "latency_p50_s": round(statistics.median(latencies), 3),
             "latency_p95_s": round(latencies[p95_index], 3),
-            "avg_input_tokens": mean([float(r.input_tokens) for r in self.items]),
-            "avg_output_tokens": mean([float(r.output_tokens) for r in self.items]),
+            "avg_input_tokens": mean([float(r.input_tokens) for r in done]),
+            "avg_output_tokens": mean([float(r.output_tokens) for r in done]),
+            "error_rate": mean([1.0 if r.error else 0.0 for r in self.items]),
         }
 
 
